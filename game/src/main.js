@@ -93,6 +93,8 @@ function runGame() {
     }
   }
 
+  // Returns the actions the first step of this frame should still see: a Space
+  // pressed to resume from pause must not also jump the turkey on that frame.
   function handleActions(actions) {
     if (actions & ACTION_MUTE) {
       muted = audio.toggleMute();
@@ -104,10 +106,12 @@ function runGame() {
     } else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
       screen = SCREEN_PAUSED;
       announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
+    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM | ACTION_JUMP) && screen === SCREEN_PAUSED) {
       screen = SCREEN_PLAY;
       announce('Running.');
+      return actions & ~ACTION_JUMP;
     }
+    return actions;
   }
 
   function step(actions) {
@@ -116,6 +120,9 @@ function runGame() {
       // dodges behind the panel, and never loses a life before the game starts.
       const move = autopilot(world);
       worldStep(world, STEP, move.jump, move.duck);
+      // The title world is a backdrop, not a run: when the autopilot escapes or
+      // is caught, quietly start it over instead of freezing on the finish line.
+      if (world.escaped || world.over) worldReset(world);
       return;
     }
     const jump = (actions & ACTION_JUMP) !== 0;
@@ -142,8 +149,7 @@ function runGame() {
     time += delta;
     // The frame's one-shot presses are read once and handed to the first step, so a
     // jump is never lost between two frames and never counted twice.
-    const actions = input.takeActions();
-    handleActions(actions);
+    const actions = handleActions(input.takeActions());
     if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
       accumulator += delta;
       let first = true;

@@ -31,7 +31,7 @@ export function autopilot(world) {
   const front = TURKEY.x + TURKEY.width;
   const gap = threat.x - front;
   if (threat.kind === 'branch') {
-    return { jump: false, duck: gap < 220 && gap > -threat.width };
+    return { jump: false, duck: gap < 220 && gap > -(threat.width + TURKEY.width) };
   }
   if (threat.kind === 'knife' && threat.state === 'falling') {
     return { jump: false, duck: false };
@@ -82,7 +82,6 @@ export function stageShot(name, world) {
     world.speed = STAGES[world.stageIndex].speed;
     world.obstacles = [];
     world.pickups = [];
-    world.spawnTimer = 0.1;
     world.cornTimer = 0.1;
     runFor(world, autopilot, 10, (w, events) => (events & EVENT_ESCAPED) !== 0);
     return { screen: world.escaped ? SCREEN_ESCAPED : SCREEN_PLAY, best: world.score };

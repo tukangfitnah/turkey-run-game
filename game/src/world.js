@@ -36,8 +36,11 @@ export function createWorld(random) {
     obstacles: [],
     pickups: [],
     popups: [],
-    /** Scrolled distance at which the next hazard spawns. */
-    nextSpawnAt: 480,
+    /** Seconds until the next hazard spawns. */
+    nextSpawnIn: 480 / STAGES[0].speed,
+    /** The next hazard's kind, rolled one spawn early so the spawn after it can
+     *  be paced from its real arrival distance. `null` until the first spawn. */
+    pendingKind: null,
     cornTimer: 1.6,
     featherTimer: 8,
     over: false,
@@ -81,15 +84,15 @@ function boxesOverlap(a, b) {
 }
 
 /**
- * Spawn one hazard (or a pair) off the right edge. Returns the scrolled distance
- * from now until the furthest spawned hazard reaches the turkey: the next spawn is
- * paced from that arrival, so hazards never arrive too close together to handle.
+ * Spawn one hazard (or a pair) off the right edge. `kind` was rolled one spawn
+ * early (world.pendingKind) so the caller knows the next hazard's arrival
+ * before it spawns. Returns the scrolled distance from now until the furthest
+ * spawned hazard reaches the turkey: the next spawn is paced from that arrival,
+ * so hazards never arrive too close together to handle.
  */
-function spawnHazard(world) {
-  const stage = currentStage(world);
-  const kind = randomPick(world.random, stage.hazards);
+function spawnHazard(world, kind) {
   const x = FIELD.width + 60;
-  const arrival = FIELD.width + 60 - (TURKEY.x + TURKEY.width);
+  const arrival = EDGE_ARRIVAL_PX;
   if (kind === KIND_KNIFE) {
     // A knife drops ahead of the turkey and sticks in the ground as a spike to jump.
     // Its lead is set from the fall time, so it always lands ahead of the turkey's
@@ -162,6 +165,32 @@ function addPopup(world, x, y, text, colour) {
   world.popups.push({ x, y, text, colour, ttl: 0.9 });
 }
 
+/** Pixels from the right edge to the turkey's nose: a normal hazard's arrival. */
+const EDGE_ARRIVAL_PX = FIELD.width + 60 - (TURKEY.x + TURKEY.width); // 998
+
+/**
+ * The fewest pixels a knife can be from the turkey when it spawns: its lead is
+ * the fall distance at the fastest fall (650 px at 980 px/s) plus 120 px, minus
+ * the turkey's width — 600 * (650 / 980) + 120 - 62 = 456 px, rounded down.
+ * Every other hazard spawns at the right edge, 998 px away.
+ */
+const MIN_KNIFE_ARRIVAL_PX = 455;
+
+/**
+ * Seconds to scroll `px` pixels starting now, honouring the next stage
+ * boundary: the speed rises there, so scrolling that crosses it is partly
+ * fast. Only one boundary can fall inside these distances — stages are at
+ * least 2400 px apart and a hazard's arrival is at most 1778 px.
+ */
+function secondsForPx(world, px) {
+  const stage = currentStage(world);
+  const next = STAGES[world.stageIndex + 1];
+  if (!next) return px / stage.speed;
+  const toBoundary = next.from * PX_PER_METRE - world.scrolled;
+  if (px <= toBoundary) return px / stage.speed;
+  return toBoundary / stage.speed + (px - toBoundary) / next.speed;
+}
+
 /**
  * Advance the world one fixed step. `jump` and `duck` are this step's inputs; the
  * caller (the loop or the screenshot autopilot) decides them. Returns EVENT_* flags.
@@ -205,10 +234,34 @@ export function worldStep(world, step, jump, duck) {
   }
 
   // Spawning: the next hazard is paced from the last one's arrival, so the turkey
-  // always has a full jump's warning before the next hazard needs one.
-  if (world.scrolled >= world.nextSpawnAt) {
-    const arrival = spawnHazard(world);
-    world.nextSpawnAt = world.scrolled + arrival + world.speed * randomRange(world.random, SPAWN.minGapSeconds, SPAWN.maxGapSeconds) - (FIELD.width + 60 - (TURKEY.x + TURKEY.width));
+  // always has a full jump's warning before the next hazard needs one. The pacing
+  // is in seconds, not scrolled pixels: a knife arrives only ~0.76 s after it
+  // spawns, while a fence needs 998 px of scrolling, and the speed rises at
+  // every stage boundary — so no fixed-pixel subtraction can pace both kinds.
+  // The next hazard's kind is rolled one spawn early (pendingKind), so its
+  // arrival distance is known when this spawn is timed.
+  world.nextSpawnIn -= step;
+  if (world.nextSpawnIn <= 0) {
+    const kind = world.pendingKind ?? randomPick(world.random, currentStage(world).hazards);
+    const arrival = spawnHazard(world, kind);
+    world.pendingKind = randomPick(world.random, currentStage(world).hazards);
+    const nextArrival = world.pendingKind === KIND_KNIFE ? MIN_KNIFE_ARRIVAL_PX : EDGE_ARRIVAL_PX;
+    const gapSeconds = randomRange(world.random, SPAWN.minGapSeconds, SPAWN.maxGapSeconds);
+    const arriveIn = secondsForPx(world, arrival);
+    // The speed in force from the next step on: world.speed is still the old
+    // stage's in the step where the stage changes (it is set at the top of
+    // worldStep, before the stage advances), so it must not be used here.
+    const speed = currentStage(world).speed;
+    let travelNext = nextArrival / speed;
+    const next = STAGES[world.stageIndex + 1];
+    if (next) {
+      const boundaryIn = (next.from * PX_PER_METRE - world.scrolled) / speed;
+      // The next hazard arrives after the boundary: it travels at the faster
+      // speed, so time the spawn from that — otherwise the gap shrinks by up
+      // to 998 px * (1/500 - 1/600) = 0.33 s at the Barn-Kitchen line.
+      if (boundaryIn < arriveIn + gapSeconds) travelNext = nextArrival / next.speed;
+    }
+    world.nextSpawnIn = arriveIn + gapSeconds - travelNext;
   }
   world.cornTimer -= step;
   if (world.cornTimer <= 0) {
